@@ -1,11 +1,16 @@
 name: Actualizar índice CAC
 
-# CAMARCO publica el indicador del mes anterior alrededor del día 24.
-# Corremos varias veces entre el 24 y el 28 porque la fecha exacta se mueve;
-# si el dato no cambió, el script no toca nada y no se commitea.
+# CAMARCO publica el indicador del mes anterior entre el 15 y el 23. Las fechas
+# que vimos: 21/05, 22/06, 21/07, 24/08, 20/10 y 17/11. Arrancamos el 15 y
+# seguimos hasta el 26 porque la de agosto salió el 24 y, si la ventana corta
+# antes, el mes se pierde entero.
+#
+# Son varias corridas a propósito: la primera que encuentra el dato lo commitea
+# y las demás no hacen nada, porque el script sale sin tocar el archivo cuando
+# el índice no cambió.
 on:
   schedule:
-    - cron: "0 13 24-28 * *"
+    - cron: "0 13 15-26 * *"
   workflow_dispatch:
 
 permissions:

@@ -32,6 +32,9 @@ const aNumero = (txt) => {
 const textoPlano = (html) =>
   html
     .replace(/<[^>]*>/g, " ")
+    // El theme arma la nota con shortcodes de Visual Composer ([vc_row ...]) que
+    // no son texto y traen comillas tipográficas escapadas; afuera.
+    .replace(/\[[^\]]*\]/g, " ")
     .replace(/&nbsp;|&#160;/g, " ")
     .replace(/&#8217;|&#8216;/g, "'")
     .replace(/\s+/g, " ");
@@ -52,6 +55,58 @@ const fallar = (motivo) => {
   process.exit(1);
 };
 
+/**
+ * Saca período, valor en puntos y variación mensual del indicador general de
+ * una nota. Tira si no puede: preferimos no escribir antes que escribir mal.
+ */
+function leerNota(nota) {
+  const periodo = periodoDesdeTitulo(nota.title.rendered);
+  if (!periodo) throw new Error(`no pude leer el período de "${nota.title.rendered}"`);
+
+  const texto = textoPlano(nota.content.rendered);
+
+  // "El indicador del costo de la construcción" (septiembre 2026) y "El
+  // Indicador del Costo de Construcción" (octubre 2026) son la misma serie: el
+  // "la" va y viene, y eso fue lo que rompió la lectura de octubre.
+  //
+  // La frase aparece varias veces: primero en la explicación de arriba, que no
+  // tiene números, y después en los datos del mes, a veces bajo un título
+  // "DATOS DEL MES" y a veces como viñeta. Probamos todas las apariciones y nos
+  // quedamos con la primera que traiga valor y variación.
+  const frases = [...texto.matchAll(/indicador del costo de (?:la\s+)?construcci[oó]n/gi)].map((m) => {
+    // Cortamos donde arrancan las otras dos series (Materiales, Mano de Obra,
+    // con su propio valor en puntos) o el acumulado anual, para no leer esos
+    // números como si fueran los del indicador general. Si no reconocemos el
+    // cierre nos quedamos con 400 caracteres: alcanzan para la frase y son
+    // pocos para colarse en la que sigue.
+    const desde = texto.slice(m.index);
+    const cierre = desde.slice(1).search(/por su parte|finalmente|de esta manera|acumulad|indicador/i);
+    return cierre < 0 ? desde.slice(0, 400) : desde.slice(0, cierre + 1);
+  });
+
+  if (!frases.length) throw new Error("no apareció la frase del indicador del costo de la construcción");
+
+  for (const frase of frases) {
+    // "registró un incremento del 1,2 % respecto al mes anterior, alcanzando los 23.884,2 puntos"
+    const mVariacion = frase.match(
+      /(incremento|aumento|suba|alza|variaci[oó]n|descenso|ca[ií]da|baja|retroceso)\s+(?:mensual\s+)?del?\s+([\d.,]+)\s*%/i,
+    );
+    const mValor = frase.match(/(?:alcanzando los|alcanz[oó] los|lleg[oó] a los|se ubic[oó] en)\s+([\d.,]+)\s*puntos/i);
+    if (!mVariacion || !mValor) continue;
+
+    const signo = /descenso|ca[ií]da|baja|retroceso/i.test(mVariacion[1]) ? -1 : 1;
+    const variacion = signo * aNumero(mVariacion[2]);
+    const valor = aNumero(mValor[1]);
+
+    if (!Number.isFinite(valor) || !Number.isFinite(variacion)) throw new Error("los números no se parsearon bien");
+    if (Math.abs(variacion) > 25) throw new Error(`variación sospechosa: ${variacion}%`);
+
+    return { periodo, valor, variacion };
+  }
+
+  throw new Error(`cambió la redacción y no encontré el valor o la variación en: "${frases[0].trim().slice(0, 240)}"`);
+}
+
 const url = `${API}?search=${encodeURIComponent("Indicador CAMARCO")}&per_page=20&_fields=slug,date,title,content`;
 // camarco.org.ar no manda el intermedio de su certificado, así que en Linux Node
 // corta la conexión con UNABLE_TO_VERIFY_LEAF_SIGNATURE. En CI se lo pasamos por
@@ -67,31 +122,50 @@ const notas = (await resp.json())
 
 if (!notas.length) fallar("no apareció ninguna nota con slug indicador-camarco-*");
 
+// `--probar` lee todas las notas que devuelve la API y muestra qué entendió de
+// cada una, sin escribir nada. Es la forma rápida de ver si la redacción cambió
+// otra vez, y de comprobar que un arreglo sigue leyendo bien los meses viejos.
+if (process.argv.includes("--probar")) {
+  for (const n of notas) {
+    try {
+      const d = leerNota(n);
+      console.log(`${d.periodo.etiqueta.padEnd(17)} ${String(d.valor).padStart(9)} puntos  ${d.variacion}% mensual`);
+    } catch (e) {
+      console.log(`${n.slug}: ${e.message}`);
+    }
+  }
+  process.exit(0);
+}
+
 const nota = notas[0];
-const periodo = periodoDesdeTitulo(nota.title.rendered);
-if (!periodo) fallar(`no pude leer el período de "${nota.title.rendered}"`);
-
-const texto = textoPlano(nota.content.rendered);
-
-// "registró un incremento del 1,5% respecto al mes anterior, alcanzando los 21.960,7 puntos"
-const mVariacion = texto.match(
-  /costo de la construcci[oó]n[^.]*?(incremento|aumento|suba|descenso|ca[ií]da|baja|variaci[oó]n)\s+del?\s+([\d.,]+)\s*%/i,
-);
-const mValor = texto.match(/alcanzando los\s+([\d.,]+)\s+puntos/i);
-
-if (!mVariacion || !mValor) fallar("cambió la redacción de la nota y no encontré el valor o la variación");
-
-const signo = /descenso|ca[ií]da|baja/i.test(mVariacion[1]) ? -1 : 1;
-const variacion = signo * aNumero(mVariacion[2]);
-const valor = aNumero(mValor[1]);
-
-if (!Number.isFinite(valor) || !Number.isFinite(variacion)) fallar("los números no se parsearon bien");
-if (Math.abs(variacion) > 25) fallar(`variación sospechosa: ${variacion}%`);
+let datos;
+try {
+  datos = leerNota(nota);
+} catch (e) {
+  fallar(e.message);
+}
+const { periodo, valor, variacion } = datos;
 
 const previo = JSON.parse(readFileSync(DESTINO, "utf8"));
 if (previo.periodoOrden === periodo.orden && previo.valor === valor) {
   console.log(`Sin cambios: ${periodo.etiqueta} sigue en ${valor}.`);
   process.exit(0);
+}
+
+// Quedarnos sin dato se ve (falla y avisa); leer el número de otra serie no. Si
+// el período nuevo es el que sigue al que teníamos, el valor tiene que ser el
+// anterior más la variación: si no cierra, leímos la fila equivocada.
+const mesSiguiente = (orden) => {
+  const [anio, mes] = orden.split("-").map(Number);
+  return mes === 12 ? `${anio + 1}-01` : `${anio}-${String(mes + 1).padStart(2, "0")}`;
+};
+if (mesSiguiente(previo.periodoOrden) === periodo.orden) {
+  const esperado = previo.valor * (1 + variacion / 100);
+  if (Math.abs(valor - esperado) / esperado > 0.01) {
+    fallar(
+      `${valor} no cierra con los ${previo.valor} de ${previo.periodo} más ${variacion}% (esperaba ~${esperado.toFixed(1)})`,
+    );
+  }
 }
 
 const nuevo = {

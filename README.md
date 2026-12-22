@@ -7,6 +7,9 @@ Landing del loteo costero **La Ribera** — Villa Gobernador Gálvez, Santa Fe.
 Se trabaja sobre `dev`. `main` es producción y recibe merges desde `dev`.
 Vercel despliega las dos automáticamente en cada push.
 
+La excepción es el índice CAC: el workflow `actualizar-cac.yml` commitea
+`src/content/cac.json` directo en `main` y después lo copia a `dev`.
+
 ## Desarrollo
 
 ```bash
